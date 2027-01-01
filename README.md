@@ -1,193 +1,126 @@
-Proxy Fetcher (Enhanced)
+# proxy-fetcher
 
-Python package for fetching and validating HTTP/HTTPS proxies from multiple sources with asynchronous support and custom validation.
-Features
+Collects HTTP/HTTPS proxies from public sources and validates them concurrently, keeping only the
+ones that actually work for your target site. Published on PyPI.
 
-    Asynchronous validation for high-performance proxy checking
+The point is not "does this proxy respond" but "does this proxy return the content I need". A proxy
+can answer with 200 and still serve a block page, a captcha or an empty shell, so validation can be
+aimed at a specific URL and judged by a custom predicate over the response and its body.
 
-    Custom URL testing - verify proxies against specific websites
+## Install
 
-    Advanced validation with custom response validators
-
-    User-Agent customization to avoid blocking
-
-    Multiple proxy sources (Geonode, ProxyScrape, Free-Proxy.CZ)
-
-    Progress tracking with tqdm
-
-    Automatic saving of working proxies
-
-Installation
-bash
-
+```bash
 pip install proxy-fetcher
+```
 
-    Note: Requires Python 3.13 or higher
+Requires Python 3.11+.
 
-Quick Start
-Basic Usage
-python
+## Quick start
 
+```python
 from proxy_fetcher import get_proxies
 
-# Get 10 working proxies (default)
-proxies = get_proxies()
+proxies = get_proxies()          # list of "ip:port" strings
 print(f"Found {len(proxies)} working proxies")
+```
 
-Custom URL Testing
-python
+## Validating against a target site
 
-# Test proxies against a specific website
-proxies = get_proxies(
-    custom_url="https://www.google.com/finance/quote/AED-KZT",
-    timeout=8
-)
-
-Advanced Validation
-python
-
-def custom_validator(response, content):
-    # Validate response content
-    return "AED-KZT" in content and response.status == 200
+```python
+from proxy_fetcher import get_proxies
 
 proxies = get_proxies(
-    custom_url="https://www.google.com/finance/quote/AED-KZT",
-    custom_validator=custom_validator,
-    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    custom_url="https://example.com/rates",
+    custom_validator=lambda response, content: response.status == 200 and "USD" in content,
+    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    MIN_WORKING_PROXIES=5,
+    CONCURRENT_CHECKS=250,
 )
+```
 
-Performance Tuning
-python
+`custom_validator` receives the `aiohttp` response object and the decoded body, and returns a bool.
+Without it, a proxy is accepted on HTTP 200 alone.
 
-proxies = get_proxies(
-    CONCURRENT_CHECKS=200,  # Parallel checks (default: 100)
-    TIMEOUT=3,              # Shorter timeout for faster results
-    PROXY_LIMIT=500,        # More proxies to test
-    MAX_ATTEMPTS=5          # More attempts to find proxies
-)
+## Using the class
 
-Configuration Options
-Parameter	Default	Description
-MIN_WORKING_PROXIES	10	Minimum working proxies to find
-PROXY_LIMIT	100	Max proxies to fetch per attempt
-TIMEOUT	5	Timeout for proxy validation (seconds)
-MAX_ATTEMPTS	3	Max attempts to reach target count
-CONCURRENT_CHECKS	100	Number of concurrent proxy checks (increase for speed)
-TEST_URLS	Standard list	Default URLs for proxy validation
-CUSTOM_TEST_URL	None	Specific URL to test proxies against (overrides TEST_URLS)
-CUSTOM_VALIDATOR	None	Custom function to validate proxy response (see example)
-USER_AGENT	Modern browser	User-Agent header to use for validation requests
-Advanced Usage
-Using the ProxyFetcher Class
-python
-
+```python
 from proxy_fetcher import ProxyFetcher
 
 fetcher = ProxyFetcher(
-    MIN_WORKING_PROXIES=5,
-    CUSTOM_TEST_URL="https://example.com",
+    MIN_WORKING_PROXIES=10,
+    CUSTOM_TEST_URL="https://example.com/rates",
+    CUSTOM_VALIDATOR=None,
     CONCURRENT_CHECKS=250,
-    USER_AGENT="My Custom User Agent"
+    USER_AGENT="Mozilla/5.0",
 )
 
 if fetcher.fetch_proxies():
-    print(f"Working proxies: {fetcher.working_proxies}")
-    # Save to custom file
-    with open('my_proxies.txt', 'w') as f:
-        f.write('\n'.join(fetcher.working_proxies))
+    for proxy in fetcher.working_proxies:
+        print(proxy)
+```
 
-Custom Validator Examples
+`fetch_proxies()` returns whether the requested number of working proxies was reached;
+`working_proxies` holds the accepted addresses in `ip:port` form.
 
-For Google Finance:
-python
+## How it works
 
-def google_finance_validator(response, content):
-    # Check status and content
-    return response.status == 200 and "AED-KZT" in content and "currency exchange rate" in content
+1. **Collect.** Addresses are pulled from three public sources — the Geonode proxy-list API, the
+   ProxyScrape API and free-proxy.cz — and de-duplicated.
+2. **Validate.** Candidates are checked with `aiohttp` in batches, with a connector limit derived
+   from `CONCURRENT_CHECKS` and a per-request timeout. Progress is shown with `tqdm`.
+3. **Judge.** With a custom URL and validator, a proxy passes only if the validator accepts the
+   response; otherwise HTTP 200 is enough.
+4. **Retry.** If not enough proxies passed, another round of collection and validation runs, up to
+   the attempt limit, stopping as soon as `MIN_WORKING_PROXIES` is reached.
 
-For JSON APIs:
-python
+The public API is synchronous; the asynchronous machinery lives inside, so callers do not need an
+event loop.
 
-import json
+## Configuration
 
-def json_api_validator(response, content):
-    try:
-        data = json.loads(content)
-        return data.get("success") and response.status == 200
-    except:
-        return False
+Passed as keyword arguments to `get_proxies()` or `ProxyFetcher()`:
 
-Proxy Storage
-Automatic Saving
+| Key | Meaning |
+| --- | --- |
+| `MIN_WORKING_PROXIES` | how many working proxies to collect before stopping |
+| `CONCURRENT_CHECKS` | parallelism of the validation stage |
+| `CUSTOM_TEST_URL` | URL to validate against instead of the built-in test URLs |
+| `CUSTOM_VALIDATOR` | predicate `(response, content) -> bool` deciding acceptance |
+| `USER_AGENT` | User-Agent header used during validation |
 
-Working proxies are automatically saved to working_proxies.txt after successful validation.
-Manual Export
-python
+Remaining options fall back to `DEFAULT_SETTINGS` in `proxy_fetcher/core.py`.
 
-proxies = get_proxies()
-with open('custom_proxies.txt', 'w') as f:
-    f.write('\n'.join(proxies))
+## API
 
-Loading Proxies
-python
+- `get_proxies(custom_url=None, custom_validator=None, user_agent=None, **kwargs) -> list[str]` —
+  convenience wrapper; returns an empty list if the target count was not reached.
+- `ProxyFetcher(**settings)` — configurable collector.
+  - `fetch_proxies() -> bool`
+  - `working_proxies: list[str]`
+  - `get_proxies() -> list[str]` — collect candidate addresses from the sources (no validation)
 
-with open('working_proxies.txt') as f:
-    loaded_proxies = f.read().splitlines()
+## Limitations
 
-## Performance Tips
+- Free public proxies are short-lived and unreliable; expect a low pass rate and re-run collection
+  rather than caching results for long.
+- Sources are third-party services: their availability, format and rate limits are outside this
+  package's control, and a source failing is logged and skipped.
+- Proxy addresses are used through the `http://` scheme, and TLS certificate verification is
+  disabled during validation — this is a reachability probe, not a security check.
+- The result is a snapshot list, not a rotating pool with health tracking; rotation belongs in the
+  calling code.
 
-    Increase concurrency: Set CONCURRENT_CHECKS=200-500 for faster validation
+## Dependencies
 
-    Reduce timeout: Set TIMEOUT=3-5 seconds for public proxies
+`aiohttp` (validation), `requests` (source fetching), `tqdm` (progress).
 
-    Custom validation: Implement specific checks for target websites
-
-    Use fresh proxies: Public proxies often have short lifespans
-
-## Troubleshooting
-
-    No proxies found:
-
-        Increase TIMEOUT (10-15 seconds)
-
-        Use simpler TEST_URLS (like http://httpbin.org/ip)
-
-        Increase MAX_ATTEMPTS
-
-    Slow validation:
-
-        Increase CONCURRENT_CHECKS
-
-        Reduce PROXY_LIMIT
-
-    Blocked by target site:
-
-        Rotate User-Agents
-
-        Add delays between requests
-
-License
-
-MIT
-Changelog (v0.3.0)
-
-    Added asynchronous validation with aiohttp
-
-    Implemented custom URL testing
-
-    Added support for response validators
-
-    Enhanced User-Agent customization
-
-    Improved performance with concurrent checks
-
-    Updated documentation with Google Finance examples
-
-    For support and issues, visit GitHub Repository
-
-## Совместимость
-
-Пакет работает с Python 3.11 и выше. Для использования с Python 3.11 установите:
+## Development
 
 ```bash
-pip install proxy-fetcher==0.3.1
+git clone https://github.com/ilmir-muslim/proxy-fetcher.git
+cd proxy-fetcher
+pip install -r requirements.txt
+```
+
+`build_and_publish.sh` is the helper used to build and upload a release to PyPI.
+Extended usage notes live in [docs/advanced.md](docs/advanced.md).
