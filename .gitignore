@@ -8,3 +8,6 @@ working_proxies.txt
 test_proxy_fetcher.py
 venv311/
 test_proxy_fetcher311.py
+build/
+dist/
+proxy_fetcher.egg-info/
